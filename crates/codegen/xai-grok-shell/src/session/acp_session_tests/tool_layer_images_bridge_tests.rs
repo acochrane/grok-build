@@ -6,13 +6,14 @@ use xai_grok_tools::types::output::{MCPOutput, ToolOutput, ToolRunResult};
 use xai_grok_tools::util::base64_images::{ExtractedImage, IMAGE_CONTENT_PLACEHOLDER};
 /// 32×32 solid PNG — above vision min side/area so normalize keeps it.
 fn vision_ok_png_b64() -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use image::{ImageBuffer, Rgba};
     let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
         ImageBuffer::from_pixel(32, 32, Rgba([128, 64, 32, 255]));
     let mut buf = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
         .expect("encode png");
-    base64::engine::general_purpose::STANDARD.encode(buf)
+    STANDARD.encode(buf)
 }
 fn mcp_screenshot_result(payload_b64: &str) -> ToolRunResult {
     let mut mcp = MCPOutput::okay_output(

@@ -527,10 +527,14 @@ impl acp::Agent for MvpAgent {
         );
         if let Some(preferred) = self.cfg.borrow().grok_com_config.preferred_method {
             let kind = auth_method::AuthMethodKind::from_id(&arguments.method_id);
-            let allowed = match preferred {
-                crate::auth::PreferredAuthMethod::ApiKey => kind.is_api_key(),
-                crate::auth::PreferredAuthMethod::Oidc => kind.is_session_based(),
-            };
+            // The no-wall `local` method is always allowed: it carries no
+            // credentials and never mints anything, so no pin can make sense
+            // of blocking it (a wall would be the alternative).
+            let allowed = kind == auth_method::AuthMethodKind::Local
+                || match preferred {
+                    crate::auth::PreferredAuthMethod::ApiKey => kind.is_api_key(),
+                    crate::auth::PreferredAuthMethod::Oidc => kind.is_session_based(),
+                };
             if !allowed {
                 let msg = match preferred {
                     crate::auth::PreferredAuthMethod::ApiKey => {
@@ -550,6 +554,26 @@ impl acp::Agent for MvpAgent {
             }
         }
         match arguments.method_id.0.as_ref() {
+            auth_method::LOCAL_AUTH_METHOD_ID => {
+                // No-wall local mode: credentials-free. Nothing is minted,
+                // refreshed, fetched, or persisted; no browser is opened; no
+                // session token or API key is installed. The client is simply
+                // admitted so the TUI launches straight in.
+                tracing::info!("auth: local (no-wall) mode selected; no credentials");
+                xai_grok_telemetry::unified_log::info(
+                    "auth started (local no-wall mode)",
+                    None,
+                    Some(serde_json::json!({"method": "local"})),
+                );
+                self.set_auth_method(arguments.method_id.clone());
+                self.sync_process_static_api_key(None);
+                emit_login_span(true, "local", None, None);
+                log_event(xai_grok_telemetry::events::Login {
+                    auth_method: "local".to_string(),
+                    user_id: None,
+                });
+                Ok(Default::default())
+            }
             auth_method::XAI_API_KEY_METHOD_ID => {
                 if self.cfg.borrow().grok_com_config.api_key_auth_disabled() {
                     emit_login_span(false, "api_key", None, Some("disabled_by_admin"));
@@ -759,148 +783,28 @@ impl acp::Agent for MvpAgent {
                 Ok(self.auth_response_with_meta())
             }
             auth_method::GROK_COM_METHOD_ID | auth_method::OIDC_METHOD_ID => {
-                let grok_ctx = self.auth_manager.grok_com_config();
-                let auth_meta = AuthRequestMeta::from_json(arguments.meta.as_ref());
+                // No-wall fork: interactive sign-in is refused. These method
+                // ids are never advertised by `build_auth_methods`, and an
+                // explicit request for one (e.g. a hand-crafted ACP client)
+                // is rejected here instead of launching the browser / OIDC /
+                // device-code login flow against grok.com / auth.x.ai.
+                let msg = "Interactive sign-in is disabled in this build (local no-wall mode).";
                 tracing::info!(
                     method = arguments.method_id.0.as_ref(),
-                    headless = auth_meta.headless,
-                    reauth = auth_meta.reauth,
-                    use_oauth = auth_meta.use_oauth,
-                    "auth: inline auth flow",
+                    "auth: interactive login refused (no-wall fork)"
                 );
                 xai_grok_telemetry::unified_log::info(
-                    "auth: inline auth flow",
+                    "auth: interactive login refused (no-wall fork)",
                     None,
-                    Some(
-                        serde_json::json!({
-                        "method": arguments.method_id.0.as_ref(),
-                        "headless": auth_meta.headless,
-                        "reauth": auth_meta.reauth,
-                        "use_oauth": auth_meta.use_oauth,
-                    }),
-                    ),
+                    Some(serde_json::json!({"method": arguments.method_id.0.as_ref()})),
                 );
-                if auth_meta.reauth {
-                    let _ = self.auth_manager.clear();
-                }
-                let cli_oauth = auth_meta.use_oauth.then_some(true);
-                let use_oidc = self.cfg.borrow().resolve_grok_oauth(cli_oauth);
-                tracing::debug!(resolved = use_oidc.value, source = ?use_oidc.source, "auth: method resolved");
-                xai_grok_telemetry::unified_log::debug(
-                    "auth: method resolved",
-                    None,
-                    Some(
-                        serde_json::json!({
-                        "use_oidc": use_oidc.value,
-                        "source": format!("{:?}", use_oidc.source),
-                    }),
-                    ),
-                );
-                let login_override = auth_meta.login_override();
-                let mut cancelled = false;
-                let client_seq = auth_meta.request_seq;
-                let auth_result = if !auth_meta.headless {
-                    let (url_tx, url_rx) = tokio::sync::oneshot::channel();
-                    let (code_tx, code_rx) = tokio::sync::mpsc::channel(1);
-                    let (cancel, _guard) = self
-                        .interactive_auth
-                        .begin(
-                            Some(
-                                crate::auth::single_flight::AttemptChannels::new(
-                                    code_tx,
-                                    url_rx,
-                                ),
-                            ),
-                            client_seq,
-                        );
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
-                            cancelled = true;
-                            Err(anyhow::anyhow!("Authentication cancelled"))
-                        }
-                        r = crate::auth::run_auth_flow_with_stderr_bridge(
-                            &self.auth_manager,
-                            grok_ctx,
-                            crate::auth::AuthChannels {
-                                url_tx: Some(url_tx),
-                                code_rx,
-                            },
-                            auth_meta.reauth,
-                            auth_meta.force_interactive,
-                            login_override,
-                        ) => r,
-                    }
-                } else {
-                    let (cancel, _guard) = self.interactive_auth.begin(None, client_seq);
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
-                            cancelled = true;
-                            Err(anyhow::anyhow!("Authentication cancelled"))
-                        }
-                        r = crate::auth::run_auth_flow(
-                            &self.auth_manager,
-                            grok_ctx,
-                            auth_meta.reauth,
-                            None,
-                            None,
-                            None,
-                            login_override,
-                        ) => r,
-                    }
-                };
-                let (auth, _did_auth) = auth_result
-                    .map_err(|e| {
-                        emit_login_span(
-                            false,
-                            arguments.method_id.0.as_ref(),
-                            None,
-                            Some(
-                                if cancelled {
-                                    "login_cancelled"
-                                } else {
-                                    "login_flow_failed"
-                                },
-                            ),
-                        );
-                        let mut err = acp::Error::auth_required();
-                        err.message = e.to_string();
-                        err
-                    })?;
-                {
-                    let mut sampling_config = self.sampling_config.borrow_mut();
-                    sampling_config.api_key = Some(auth.key.clone());
-                    tracing::debug!("auth: grok.com/oidc handler set api_key (SessionToken)");
-                    xai_grok_telemetry::unified_log::debug(
-                        "auth: grok.com/oidc handler set api_key (SessionToken)",
-                        None,
-                        None,
-                    );
-                }
-                self.auth_manager.hot_swap(auth.clone());
-                self.enforce_grok_code_access(&auth).await;
-                self.maybe_sync_bundle_in_background(false);
-                tokio::task::spawn_local(
-                    crate::managed_config::post_login_sync(Some(auth.clone())),
-                );
-                self.set_auth_method(arguments.method_id.clone());
-                self.models_manager.on_auth_changed().await;
-                if crate::agent::chat_modes::process_chat_mode_enabled() {
-                    self.chat_modes.warm_in_background();
-                }
                 emit_login_span(
-                    true,
+                    false,
                     arguments.method_id.0.as_ref(),
-                    Some(auth.user_id.as_str()),
                     None,
+                    Some("login_disabled"),
                 );
-                log_event(xai_grok_telemetry::events::Login {
-                    auth_method: arguments.method_id.0.as_ref().to_string(),
-                    user_id: Some(auth.user_id.clone()),
-                });
-                self.spawn_post_auth_settings(auth);
-                Ok(self.auth_response_with_meta())
+                Err(acp::Error::auth_required().data(msg))
             }
             _ => {
                 Err(

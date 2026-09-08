@@ -1679,7 +1679,7 @@ fn user_override_adds_api_key_to_default_model() {
     assert_eq!(model.api_key, Some("user-custom-api-key".to_string()));
     assert_eq!(model.info.model, dm);
     assert_eq!(
-        model.info.base_url, "https://cli-chat-proxy.grok.com/v1",
+        model.info.base_url, CLI_CHAT_PROXY_BASE_URL_DEFAULT,
         "base_url should inherit from default, not be stale"
     );
 }
@@ -3161,7 +3161,7 @@ fn e2e_default_model_with_session_routes_to_proxy() {
     let sampling = resolve_sampling(model, Some("session-token-123"));
     assert_eq!(sampling.api_key.as_deref(), Some("session-token-123"));
     assert_eq!(
-        sampling.base_url, "https://cli-chat-proxy.grok.com/v1",
+        sampling.base_url, CLI_CHAT_PROXY_BASE_URL_DEFAULT,
         "session auth should route to cli-chat-proxy, not api.x.ai"
     );
 }
@@ -3301,7 +3301,7 @@ fn e2e_duplicate_model_field_both_entries_survive() {
     assert_eq!(sampling.base_url, "https://inference.example.com/v1");
     let sampling = resolve_sampling(default, Some("session-key"));
     assert_eq!(sampling.api_key.as_deref(), Some("session-key"));
-    assert_eq!(sampling.base_url, "https://cli-chat-proxy.grok.com/v1",);
+    assert_eq!(sampling.base_url, CLI_CHAT_PROXY_BASE_URL_DEFAULT);
 }
 #[test]
 fn e2e_enterprise_custom_endpoint_skips_xai_defaults() {

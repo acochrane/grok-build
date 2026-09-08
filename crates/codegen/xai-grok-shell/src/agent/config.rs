@@ -47,8 +47,19 @@ pub(crate) fn default_agent_type() -> String {
     DEFAULT_AGENT_TYPE.to_owned()
 }
 /// Default base URL for the cli chat proxy.
-pub const CLI_CHAT_PROXY_BASE_URL_DEFAULT: &str = "https://cli-chat-proxy.grok.com/v1";
-/// Default base URL for the public xAI API.
+///
+/// NO-WALL FORK: loopback sinkhole (discard port 9, never listens) instead of
+/// `https://cli-chat-proxy.grok.com/v1`, so a credential-less build can never
+/// reach SpaceXAI infrastructure even at prompt time. Set
+/// `GROK_CLI_CHAT_PROXY_BASE_URL` (or `[endpoints] cli_chat_proxy_base_url`)
+/// to restore cloud behavior.
+pub const CLI_CHAT_PROXY_BASE_URL_DEFAULT: &str = "http://127.0.0.1:9/v1";
+/// Default base URL for the public xAI API (inference with API-key auth only).
+///
+/// Kept as the real endpoint so BYOK users (`XAI_API_KEY` set) keep working
+/// unchanged. Nothing reaches it without an explicit credential: the model's
+/// auth type falls back to the sinkholed proxy for anonymous requests, and
+/// `api_key_probe` only fires when a key is present.
 pub const XAI_API_BASE_URL_DEFAULT: &str = "https://api.x.ai/v1";
 const NO_INLINE_CITATIONS_RESPONSE_INCLUDE: &str = "no_inline_citations";
 /// One or more environment variable names that may hold a model API key.

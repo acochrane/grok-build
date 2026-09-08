@@ -7,8 +7,11 @@
 )]
 //! Backend environment presets for the Grok CLI crate family: endpoint URL defaults, environment selection, and env-var test support.
 //!
-//! Public builds expose production endpoints.
-//! Values resolve as a `GROK_*` env-var override when set, else the compiled production default.
+//! NO-WALL FORK: the compiled defaults are loopback sinkholes (discard port
+//! 9), so a stock launch contacts **no** grok.com / x.ai host. Everything
+//! resolves as a `GROK_*` env-var override when set, else the compiled default;
+//! setting `GROK_PRODUCTION_*` (or the per-crate `GROK_*` vars) to the real
+//! hosts restores full cloud behavior.
 /// The endpoint set for one backend environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrokBuildEndpoints {
@@ -18,12 +21,16 @@ pub struct GrokBuildEndpoints {
     pub gateway_ws_url: &'static str,
     pub ws_origin: &'static str,
 }
+/// Loopback sinkholes: port 9 (discard) never listens, so any residual
+/// request/connection fails instantly with ECONNREFUSED instead of reaching
+/// SpaceXAI infrastructure. Paths are kept meaningful so URL-shape tests and
+/// relay-vs-gateway distinctness checks still hold.
 const PRODUCTION_ENDPOINTS: GrokBuildEndpoints = GrokBuildEndpoints {
-    cli_chat_proxy_base_url: "https://cli-chat-proxy.grok.com/v1",
-    asset_server_url: "https://assets.grok.com",
-    relay_ws_url: "wss://code.grok.com/ws/code-agent",
-    gateway_ws_url: "wss://grok.com/ws/gw/",
-    ws_origin: "https://grok.com",
+    cli_chat_proxy_base_url: "http://127.0.0.1:9/v1",
+    asset_server_url: "http://127.0.0.1:9",
+    relay_ws_url: "ws://127.0.0.1:9/ws/code-agent",
+    gateway_ws_url: "ws://127.0.0.1:9/ws/gw/",
+    ws_origin: "http://127.0.0.1:9",
 };
 pub const PROD_CLI_CHAT_PROXY_BASE_URL: &str = PRODUCTION_ENDPOINTS.cli_chat_proxy_base_url;
 pub const PROD_ASSET_SERVER_URL: &str = PRODUCTION_ENDPOINTS.asset_server_url;
