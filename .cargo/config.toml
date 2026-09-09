@@ -35,7 +35,10 @@ rustflags = [
 rustflags = ["-C", "force-unwind-tables=yes"]
 
 [target.aarch64-unknown-linux-gnu]
-rustflags = ["-C", "target-cpu=neoverse-v2", "-C", "force-unwind-tables=yes"]
+# NO-WALL FORK: upstream pins neoverse-v2 (Armv9/SVE2 fleet CPUs); this build
+# host is a Cortex-A78AE (Armv8.2, no SVE) and SIGILLs on such binaries before
+# main(). Pinned to the host CPU instead. Restore "neoverse-v2" for fleet builds.
+rustflags = ["-C", "target-cpu=cortex-a78ae", "-C", "force-unwind-tables=yes"]
 
 [target.x86_64-unknown-linux-musl]
 rustflags = [
@@ -76,6 +79,7 @@ rustflags = ["-C", "force-unwind-tables=yes", "-C", "target-feature=+crt-static"
 [env]
 SYSTEM_DEPS_DAV1D_BUILD_INTERNAL = "auto"
 AARCH64_APPLE_DARWIN_JEMALLOC_SYS_WITH_LG_PAGE = "14"
-AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_LG_PAGE = "16"
+# NO-WALL FORK: 16 (64K pages) targets fleet hosts; this host has 4096B pages.
+AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_LG_PAGE = "12"
 AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_LG_PAGE = "16"
 AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_BACKGROUND_THREADS = "0"
