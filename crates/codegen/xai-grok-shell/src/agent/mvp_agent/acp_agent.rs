@@ -353,7 +353,7 @@ impl acp::Agent for MvpAgent {
             Some(crate::auth::PreferredAuthMethod::ApiKey) => false,
             _ => has_cached_token,
         };
-        let built = auth_method::build_auth_methods(auth_method::AuthMethodsBuildInputs {
+        let mut built = auth_method::build_auth_methods(auth_method::AuthMethodsBuildInputs {
             has_external_api_key,
             has_cached_token,
             has_enterprise_oidc,
@@ -362,6 +362,25 @@ impl acp::Agent for MvpAgent {
             has_auth_provider_command: has_auth_provider,
             preferred_method,
         });
+        // NO-WALL FORK: when only the credentials-free `local` method exists, make it the
+        // default so the agent self-arms via `set_auth_method` below. Third-party ACP clients
+        // (editors embedding the agent over stdio) never call `authenticate` for an unfamiliar
+        // method id, and `new_session` rejects unauthenticated sessions with
+        // `auth_required("no auth method id provided")` — they would surface that as
+        // "not authenticated". The pager is unaffected: it eagerly authenticates `local` anyway.
+        if built.default_auth_method_id.is_none()
+            && !built.methods.is_empty()
+            && built.methods.iter().all(|m| {
+                matches!(
+                    auth_method::AuthMethodKind::from_id(m.id()),
+                    auth_method::AuthMethodKind::Local
+                )
+            })
+        {
+            built.default_auth_method_id = Some(acp::AuthMethodId::new(
+                auth_method::LOCAL_AUTH_METHOD_ID,
+            ));
+        }
         let auth_methods = built.methods;
         xai_grok_telemetry::unified_log::info(
             "auth: initialize() built auth_methods for ACP response",
@@ -807,6 +826,27 @@ impl acp::Agent for MvpAgent {
                 Err(acp::Error::auth_required().data(msg))
             }
             _ => {
+                // NO-WALL FORK: `local` is armed during initialize (local-only default), so an
+                // external client that calls `authenticate` with its own guessed method id is
+                // admitted idempotently instead of getting invalid_params. Interactive ids
+                // (grok.com/oidc) still hit the refusal arm above and never reach here.
+                let method_guard = self.auth_method_id.load();
+                if method_guard
+                    .as_deref()
+                    .is_some_and(|m| m.0.as_ref() == auth_method::LOCAL_AUTH_METHOD_ID)
+                {
+                    tracing::info!(
+                        method = arguments.method_id.0.as_ref(),
+                        "auth: aliasing unknown method id to armed local (no-wall fork)"
+                    );
+                    emit_login_span(
+                        true,
+                        arguments.method_id.0.as_ref(),
+                        None,
+                        Some("local_armed"),
+                    );
+                    return Ok(Default::default());
+                }
                 Err(
                     acp::Error::invalid_params()
                         .data(
