@@ -358,8 +358,14 @@ pub async fn run_headless(
         .await?
     } else {
         let auth_manager = Arc::new(AuthManager::new(&grok_home::grok_home(), ctx.clone()));
-        if crate::agent::auth_method::has_xai_api_key_env()
-            && ctx.auth_provider_command.is_none()
+        // NO-WALL FORK: relay mode needs a grok.com session. Upstream fell through
+        // to browser OIDC sign-in ("Signing in with Grok... Open this URL" against
+        // auth.x.ai) when none was cached. Never start an interactive login from
+        // here; bail with guidance instead. Users who deliberately ran `grok login`
+        // have fresh cached auth and proceed silently; the `--reauth` branch above
+        // remains the explicit escape hatch. A configured `auth_provider_command`
+        // keeps its non-interactive flow.
+        if ctx.auth_provider_command.is_none()
             && crate::auth::try_ensure_fresh_auth(ctx).await.is_none()
         {
             anyhow::bail!("{HEADLESS_NO_SESSION}");
