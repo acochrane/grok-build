@@ -10,7 +10,14 @@
 use std::path::PathBuf;
 
 /// CDN base for all changelogs (proxies to GCS, cache-friendly).
-const CHANGELOG_BASE: &str = "https://x.ai/cli/changelogs";
+///
+/// NO-WALL FORK: defaults to the loopback sinkhole (discard port 9) so the
+/// welcome screen never dials x.ai unless explicitly opted in. Set
+/// `GROK_CHANGELOG_BASE=https://x.ai/cli/changelogs` to restore CDN bullets.
+fn changelog_base() -> String {
+    std::env::var("GROK_CHANGELOG_BASE")
+        .unwrap_or_else(|_| "http://127.0.0.1:9/cli/changelogs".to_string())
+}
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A single structured changelog entry from the published JSON changelog. Shape must match the output of `render_external_json` in `changelog.sh`: `{category, description, breaking_change}`
@@ -76,7 +83,7 @@ impl ChangelogManager {
     /// JSON is cached only after a successful parse; the markdown cache is write-through since it's consumed as raw text.
     pub fn fetch(&self) -> Changelog {
         // Always re-resolve from env so a caller holding an older manager (or a stale OnceLock) still reads the live harness home
-        Self::from_env_home().fetch_with(changelog_offline(), CHANGELOG_BASE)
+        Self::from_env_home().fetch_with(changelog_offline(), &changelog_base())
     }
 
     /// Fetch using this manager's already-resolved cache paths, an explicit offline flag, and an explicit CDN base. Split out of [`fetch`] so unit tests can drive it against a temp home without touching process-global env.
@@ -230,7 +237,7 @@ mod tests {
         .unwrap();
 
         // Offline path: read only the seeded disk cache, no network.
-        let changelog = manager_for(&home).fetch_with(true, CHANGELOG_BASE);
+        let changelog = manager_for(&home).fetch_with(true, &changelog_base());
         assert_eq!(
             changelog.markdown.as_deref(),
             Some("# seeded offline md\n"),

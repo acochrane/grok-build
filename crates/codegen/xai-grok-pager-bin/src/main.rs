@@ -1225,13 +1225,24 @@ const PLUGIN_DIR_LEADER_WARNING: &str = "grok: --plugin-dir is ignored in leader
 /// Run the `agent` subcommand, dispatching to the appropriate mode.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn run_agent_command(
-    agent_args: Box<xai_grok_pager::app::AgentArgs>,
+    mut agent_args: Box<xai_grok_pager::app::AgentArgs>,
     permission_mode_flag: Option<String>,
     trust: bool,
     no_auto_update: bool,
     disable_web_search: bool,
     update_config: &UpdateConfig,
 ) -> Result<()> {
+    // NO-WALL FORK: bare `grok agent` (no subcommand) used to mean headless-relay
+    // mode, which is first-party-only: it requires a grok.com session, so with no
+    // cached credentials `run_headless` started browser OIDC sign-in against
+    // auth.x.ai (the "Signing in with Grok... Open this URL" wall), and the relay
+    // endpoint is sinkholed in this build regardless. Default to the ACP stdio
+    // agent instead — the local/BYOK transport third-party clients speak.
+    // `grok agent headless` still runs relay mode explicitly, and `grok login`
+    // (kept as the escape hatch) still satisfies its session requirement.
+    if agent_args.mode.is_none() {
+        agent_args.mode = Some(AgentCmd::Stdio);
+    }
     let signal_flush = agent_command::spawn_signal_flush();
     if matches!(
         agent_args.mode,
@@ -2618,11 +2629,16 @@ async fn run_update_blocking(update_config: &UpdateConfig) -> bool {
 }
 /// Central gate for auto-update checks; add new suppression rules here, not at call sites.
 fn should_check_for_updates(no_auto_update_flag: bool) -> bool {
-    if cfg!(debug_assertions) {
-        return false;
-    }
-    !is_opted_out_of_updates(no_auto_update_flag)
+    // NO-WALL FORK: background update checks phone home to x.ai/cli and would
+    // replace this custom build with the stock binary; always off. An explicit
+    // `grok update` invocation still works.
+    let _ = no_auto_update_flag;
+    false
 }
+/// Upstream's opt-out gate (`--no-auto-update` / `GROK_DISABLE_AUTOUPDATER`).
+/// Retained for reference so reverting the no-wall override above restores the
+/// stock behavior; unreachable while updates are hard-disabled in this fork.
+#[allow(dead_code)]
 fn is_opted_out_of_updates(no_auto_update_flag: bool) -> bool {
     no_auto_update_flag
         || std::env::var_os("GROK_DISABLE_AUTOUPDATER")

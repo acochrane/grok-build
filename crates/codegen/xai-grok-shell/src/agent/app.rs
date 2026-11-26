@@ -353,11 +353,25 @@ pub async fn run_headless(
             ctx.clone(),
             crate::agent::config::EndpointsConfig::from_effective_config().proxy_url(),
         ));
-        if crate::agent::auth_method::has_xai_api_key_env()
-            && ctx.auth_provider_command.is_none()
-            && xai_grok_login::try_ensure_fresh_auth(ctx, auth_manager.proxy_base_url().to_string())
-                .await
-                .is_none()
+        // NO-WALL FORK: relay mode needs a grok.com session. Upstream fell through
+        // to browser OIDC sign-in ("Signing in with Grok... Open this URL" against
+        // auth.x.ai) when none was cached. Never start an interactive login from
+        // here; bail with guidance instead. Users who deliberately ran `grok login`
+        // have fresh cached auth and proceed silently; the `--reauth` branch above
+        // remains the explicit escape hatch. A configured `auth_provider_command`
+        // keeps its non-interactive flow.
+        //
+        // Upstream additionally gates this bail on `has_xai_api_key_env()`; that
+        // gate is deliberately absent here — an `XAI_API_KEY` does not satisfy
+        // relay mode's grok.com session requirement, so falling through on a
+        // key alone would still end in the interactive browser login.
+        if ctx.auth_provider_command.is_none()
+            && xai_grok_login::try_ensure_fresh_auth(
+                ctx,
+                auth_manager.proxy_base_url().to_string(),
+            )
+            .await
+            .is_none()
         {
             anyhow::bail!("{HEADLESS_NO_SESSION}");
         }

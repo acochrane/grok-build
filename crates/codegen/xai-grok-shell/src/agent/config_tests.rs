@@ -603,12 +603,33 @@ fn session_resolver_is_not_stamped_onto_third_party_samplers() {
         ..SamplerConfig::default()
     };
     stamp_session_local_sampler_fields(&mut first_party, &session_cfg, None, None);
+    // NO-WALL FORK: the compiled default inference base is the loopback (http)
+    // sinkhole, and `is_xai_api_bearer_url` deliberately refuses cleartext and
+    // loopback endpoints, so the session bearer is not stamped on it. The stock
+    // semantic -- an https first-party endpoint keeps session refresh -- is
+    // pinned by the arm below, which is what this test was really guarding.
     assert!(
-        first_party.bearer_resolver.is_some(),
-        "first-party aux samplers keep the session refresh behavior"
+        first_party.bearer_resolver.is_none(),
+        "no-wall: the sinkholed loopback default must not receive a session bearer"
     );
     assert_eq!(
         first_party
+            .conversation_group_id
+            .as_ref()
+            .map(|id| id.as_ref()),
+        Some("root-group")
+    );
+    let mut first_party_https = SamplerConfig {
+        base_url: "https://api.x.ai/v1".into(),
+        ..SamplerConfig::default()
+    };
+    stamp_session_local_sampler_fields(&mut first_party_https, &session_cfg, None, None);
+    assert!(
+        first_party_https.bearer_resolver.is_some(),
+        "first-party aux samplers keep the session refresh behavior"
+    );
+    assert_eq!(
+        first_party_https
             .conversation_group_id
             .as_ref()
             .map(|id| id.as_ref()),
@@ -1714,6 +1735,26 @@ fn resolve_model_auth_facts_empty_model_id_is_unknown() {
     assert_eq!(
         resolve_model_auth_facts_and_provider("").0.byok,
         ModelByok::Unknown
+    );
+}
+#[test]
+fn user_override_adds_api_key_to_default_model() {
+    let dm = crate::models::default_model();
+    let raw_config: toml::Value = toml::from_str(&format!(
+        r#"
+            [model."{dm}"]
+            api_key = "user-custom-api-key"
+            "#,
+    ))
+    .unwrap();
+    let cfg = Config::new_from_toml_cfg(&raw_config).expect("config should parse");
+    let resolved = resolve_model_list(&cfg, None);
+    let model = resolved.get(dm).expect("model should exist");
+    assert_eq!(model.api_key, Some("user-custom-api-key".to_string()));
+    assert_eq!(model.info.model, dm);
+    assert_eq!(
+        model.info.base_url, CLI_CHAT_PROXY_BASE_URL_DEFAULT,
+        "base_url should inherit from default, not be stale"
     );
 }
 #[test]
@@ -3440,7 +3481,7 @@ fn e2e_default_model_with_session_routes_to_proxy() {
     let sampling = resolve_sampling(model, Some("session-token-123"));
     assert_eq!(sampling.api_key.as_deref(), Some("session-token-123"));
     assert_eq!(
-        sampling.base_url, "https://cli-chat-proxy.grok.com/v1",
+        sampling.base_url, CLI_CHAT_PROXY_BASE_URL_DEFAULT,
         "session auth should route to cli-chat-proxy, not api.x.ai"
     );
 }
@@ -3580,7 +3621,7 @@ fn e2e_duplicate_model_field_both_entries_survive() {
     assert_eq!(sampling.base_url, "https://inference.example.com/v1");
     let sampling = resolve_sampling(default, Some("session-key"));
     assert_eq!(sampling.api_key.as_deref(), Some("session-key"));
-    assert_eq!(sampling.base_url, "https://cli-chat-proxy.grok.com/v1",);
+    assert_eq!(sampling.base_url, CLI_CHAT_PROXY_BASE_URL_DEFAULT);
 }
 #[test]
 fn e2e_enterprise_custom_endpoint_skips_xai_defaults() {

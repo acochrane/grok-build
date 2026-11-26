@@ -383,8 +383,19 @@ mod tests {
     use super::*;
     #[test]
     fn test_is_cli_chat_proxy_url_accepts_proxy_subpath() {
+        // NO-WALL FORK: the compiled prod proxy base (`crate::env::PROD_CLI_CHAT_PROXY_BASE_URL`)
+        // is the loopback sinkhole, so that -- not the stock
+        // `https://cli-chat-proxy.grok.com` host, which this fork deliberately no
+        // longer recognizes -- is the first-party proxy URL here. Setting
+        // `GROK_PRODUCTION_CLI_CHAT_PROXY_BASE_URL` back to the real host
+        // restores the stock assertion.
+        assert!(is_cli_chat_proxy_url(&format!(
+            "{}/chat/completions",
+            crate::env::PROD_CLI_CHAT_PROXY_BASE_URL
+        )));
+        // Loopback stays accepted for local mocks on any port.
         assert!(is_cli_chat_proxy_url(
-            "https://cli-chat-proxy.grok.com/v1/chat/completions"
+            "http://127.0.0.1:9/v1/chat/completions"
         ));
     }
     #[test]
@@ -408,9 +419,12 @@ mod tests {
         assert!(is_xai_api_url("https://api.x.ai/v1"));
         assert!(is_xai_api_url("https://api.x.ai/v1/chat/completions"));
         assert!(is_xai_api_url("https://x.ai"));
-        assert!(is_xai_api_url(
-            "https://cli-chat-proxy.grok.com/v1/chat/completions"
-        ));
+        // NO-WALL FORK: the cli-chat-proxy arm matches this fork's compiled
+        // proxy base (the loopback sinkhole), not the stock grok.com host.
+        assert!(is_xai_api_url(&format!(
+            "{}/chat/completions",
+            crate::env::PROD_CLI_CHAT_PROXY_BASE_URL
+        )));
         assert!(!is_xai_api_url("https://api.openai.com/v1"));
         assert!(!is_xai_api_url("https://api.anthropic.com/v1"));
         assert!(!is_xai_api_url("https://generativelanguage.googleapis.com"));

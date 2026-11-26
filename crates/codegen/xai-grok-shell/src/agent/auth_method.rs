@@ -82,50 +82,70 @@ pub struct BuiltAuthMethods {
     pub default_auth_method_id: Option<acp::AuthMethodId>,
 }
 
-/// REGRESSION GUARD: when unpinned and `has_external_api_key` is true, the **first** entry MUST be `xai.api_key`.
-/// Unpinned ordering (when each method is enabled): `xai.api_key` (if `has_external_api_key`) `cached_token` (if `has_cached_token`) exactly one of: `oidc` (if `has_enterprise_oidc`) `grok.com` (otherwise)
-/// Unpinned `default_auth_method_id`: `cached_token` if `has_cached_token` `xai.api_key` else if `has_external_api_key` `None` otherwise Pinned (`preferred_method`): `ApiKey`: only `xai.api_key` if available; else an empty list and `None` (fail). `Oidc`: `cached_token` (if any) then interactive login; never `xai.api_key`.
+/// Build the `auth_methods` list and default `auth_method_id` from
+/// pre-computed inputs.
+///
+/// NO-WALL FORK: the interactive `grok.com` / `oidc` login methods are never
+/// advertised. The credentials-free `local` method is always advertised (last)
+/// so the pager computes `needs_login = false` and the TUI launches straight
+/// in; nothing here can mint a session, open a browser, or call grok servers.
+///
+/// REGRESSION GUARD: when unpinned and
+/// `has_external_api_key` is true, the **first** entry MUST be `xai.api_key`.
+/// A prior change deferred it to the END for per-model credentials, which made
+/// the pager send per-model-key users to the login screen. Unit tests lock this.
+///
+/// Unpinned ordering (when each method is enabled):
+/// 1. `xai.api_key`     (if `has_external_api_key`)
+/// 2. `cached_token`    (if `has_cached_token`)
+/// 3. `local`           (always — the no-wall catch-all)
+///
+/// Unpinned `default_auth_method_id`:
+/// - `cached_token` if `has_cached_token`
+/// - `xai.api_key`  else if `has_external_api_key`
+/// - `None`         otherwise (pager then selects the first advertised method,
+///   which is `local`)
+///
+/// Pinned (`preferred_method`):
+/// - `ApiKey`: only `xai.api_key` if available; else `local` (no-wall, instead
+///   of the stock empty list / fail).
+/// - `Oidc`: `cached_token` (if any) + `local`; never `xai.api_key`.
+///   Default is `cached_token` when present, else `None` (`local` selected).
 pub fn build_auth_methods(inputs: AuthMethodsBuildInputs<'_>) -> BuiltAuthMethods {
     let AuthMethodsBuildInputs {
         has_external_api_key,
         has_cached_token,
-        has_enterprise_oidc,
-        enterprise_oidc_issuer,
-        login_label,
-        has_auth_provider_command,
+        // The no-wall fork never advertises interactive login; these inputs are
+        // retained on the struct for API compatibility and are intentionally
+        // ignored.
+        has_enterprise_oidc: _,
+        enterprise_oidc_issuer: _,
+        login_label: _,
+        has_auth_provider_command: _,
         preferred_method,
     } = inputs;
 
     match preferred_method {
         Some(PreferredAuthMethod::ApiKey) => build_pinned_api_key(has_external_api_key),
-        Some(PreferredAuthMethod::Oidc) => build_pinned_oidc(
-            has_cached_token,
-            has_enterprise_oidc,
-            enterprise_oidc_issuer,
-            login_label,
-            has_auth_provider_command,
-        ),
-        None => build_unpinned(
-            has_external_api_key,
-            has_cached_token,
-            has_enterprise_oidc,
-            enterprise_oidc_issuer,
-            login_label,
-            has_auth_provider_command,
-        ),
+        Some(PreferredAuthMethod::Oidc) => build_pinned_oidc(has_cached_token),
+        None => build_unpinned(has_external_api_key, has_cached_token),
     }
 }
 
 fn build_pinned_api_key(has_external_api_key: bool) -> BuiltAuthMethods {
     if !has_external_api_key {
         xai_grok_telemetry::unified_log::warn(
-            "auth: preferred_method=api_key but no API key credentials available",
+            "auth: preferred_method=api_key but no API key credentials available; \
+             falling back to local (no-wall) mode",
             None,
             None,
         );
+        // No-wall fork: never present the user a login wall; advertise the
+        // credentials-free `local` method instead of failing closed to an
+        // empty method list (which the pager treats as "login required").
         return BuiltAuthMethods {
-            methods: Vec::new(),
-            default_auth_method_id: None,
+            methods: vec![local_auth_method()],
+            default_auth_method_id: Some(acp::AuthMethodId::new(LOCAL_AUTH_METHOD_ID)),
         };
     }
     BuiltAuthMethods {
@@ -134,13 +154,10 @@ fn build_pinned_api_key(has_external_api_key: bool) -> BuiltAuthMethods {
     }
 }
 
-fn build_pinned_oidc(
-    has_cached_token: bool,
-    has_enterprise_oidc: bool,
-    enterprise_oidc_issuer: Option<&str>,
-    login_label: Option<&str>,
-    has_auth_provider_command: bool,
-) -> BuiltAuthMethods {
+/// Pinned `oidc` in the no-wall fork: the cached session (if any) stays
+/// advertised, but the interactive OIDC login is replaced by the credentials-free
+/// `local` method so no sign-in wall can ever appear.
+fn build_pinned_oidc(has_cached_token: bool) -> BuiltAuthMethods {
     let mut methods: Vec<acp::AuthMethod> = Vec::new();
     let mut default_auth_method_id: Option<acp::AuthMethodId> = None;
 
@@ -149,13 +166,7 @@ fn build_pinned_oidc(
         default_auth_method_id = Some(acp::AuthMethodId::new(CACHED_TOKEN_AUTH_METHOD_ID));
     }
 
-    push_interactive_login(
-        &mut methods,
-        has_enterprise_oidc,
-        enterprise_oidc_issuer,
-        login_label,
-        has_auth_provider_command,
-    );
+    push_local_fallback(&mut methods);
 
     BuiltAuthMethods {
         methods,
@@ -166,10 +177,6 @@ fn build_pinned_oidc(
 fn build_unpinned(
     has_external_api_key: bool,
     has_cached_token: bool,
-    has_enterprise_oidc: bool,
-    enterprise_oidc_issuer: Option<&str>,
-    login_label: Option<&str>,
-    has_auth_provider_command: bool,
 ) -> BuiltAuthMethods {
     let mut methods: Vec<acp::AuthMethod> = Vec::new();
     let mut default_auth_method_id: Option<acp::AuthMethodId> = None;
@@ -196,13 +203,7 @@ fn build_unpinned(
         }
     }
 
-    push_interactive_login(
-        &mut methods,
-        has_enterprise_oidc,
-        enterprise_oidc_issuer,
-        login_label,
-        has_auth_provider_command,
-    );
+    push_local_fallback(&mut methods);
 
     BuiltAuthMethods {
         methods,
@@ -210,23 +211,14 @@ fn build_unpinned(
     }
 }
 
-fn push_interactive_login(
-    methods: &mut Vec<acp::AuthMethod>,
-    has_enterprise_oidc: bool,
-    enterprise_oidc_issuer: Option<&str>,
-    login_label: Option<&str>,
-    has_auth_provider_command: bool,
-) {
-    if has_enterprise_oidc {
-        // Caller invariant: `enterprise_oidc_issuer` MUST be `Some(...)` when `has_enterprise_oidc` is true
-        // Production callers derive both from the same `cfg.grok_com_config.oidc` Option
-        // The inconsistent `(true, None)` combination is a programmer error, so panic loudly
-        let issuer = enterprise_oidc_issuer
-            .expect("enterprise_oidc_issuer is required when has_enterprise_oidc is true");
-        methods.push(oidc_auth_method(issuer, login_label));
-    } else {
-        methods.push(grok_com_auth_method(login_label, has_auth_provider_command));
-    }
+/// No-wall fork: the `grok.com` / `oidc` interactive login methods are never
+/// advertised. Instead the credentials-free `local` method backs the advertised
+/// list, so the pager's `startup_auth_metadata()` computes
+/// `needs_login = false` and the TUI launches straight in. The interactive
+/// login methods (browser OAuth, OIDC, external auth commands) no longer exist
+/// in this build; nothing will mint a session or open a browser.
+fn push_local_fallback(methods: &mut Vec<acp::AuthMethod>) {
+    methods.push(local_auth_method());
 }
 
 /// ACP session auth method. Use `is_session_based_method` for classification.
@@ -236,6 +228,8 @@ pub enum AuthMethodKind {
     CachedToken,
     GrokCom,
     Oidc,
+    /// No-wall local mode: the TUI launches without credentials; nothing is minted or called.
+    Local,
     Unknown,
 }
 
@@ -246,6 +240,7 @@ impl AuthMethodKind {
             CACHED_TOKEN_AUTH_METHOD_ID => Self::CachedToken,
             GROK_COM_METHOD_ID => Self::GrokCom,
             OIDC_METHOD_ID => Self::Oidc,
+            LOCAL_AUTH_METHOD_ID => Self::Local,
             _ => Self::Unknown,
         }
     }
@@ -261,6 +256,8 @@ impl AuthMethodKind {
     }
 
     /// Requires user interaction (browser, OIDC redirect, or external auth command).
+    /// The `local` method never requires interaction: it is the no-wall fallback
+    /// that lets the TUI launch straight in without credentials.
     pub fn needs_interactive_login(self) -> bool {
         matches!(self, Self::GrokCom | Self::Oidc)
     }
@@ -303,9 +300,15 @@ pub const AUTH_ERROR_SESSION_EXPIRED: &str =
 
 pub const AUTH_ERROR_API_KEY: &str = "Authentication failed. Run `grok login`, set XAI_API_KEY, or add api_key to ~/.grok/config.toml.";
 
-/// Next ACP method id when `cached_token` cannot proceed (missing / expired / legacy WebLogin), or `None` when fallthrough is forbidden.
-/// Unpinned: prefer non-interactive `xai.api_key` when advertiseable, else interactive `grok.com`. Pinned `oidc`: **no** fallthrough to api_key; return `None` so the caller fails auth.
-/// Pinned `api_key` should not reach this path (cached_token is not advertised).
+/// Next ACP method id when `cached_token` cannot proceed (missing / expired /
+/// legacy WebLogin), or `None` when fallthrough is forbidden.
+///
+/// Unpinned: prefer non-interactive `xai.api_key` when advertiseable, else the
+/// credentials-free `local` no-wall method (never the interactive `grok.com`).
+///
+/// Pinned `oidc`: **no** fallthrough to api_key — return `None` so the caller
+/// fails auth. Pinned `api_key` should not reach this path (cached_token is
+/// not advertised).
 pub(crate) fn method_id_after_cached_token_unavailable(
     has_external_api_key: bool,
     preferred_method: Option<PreferredAuthMethod>,
@@ -315,7 +318,7 @@ pub(crate) fn method_id_after_cached_token_unavailable(
         None => Some(if has_external_api_key {
             XAI_API_KEY_METHOD_ID
         } else {
-            GROK_COM_METHOD_ID
+            LOCAL_AUTH_METHOD_ID
         }),
     }
 }
@@ -354,6 +357,11 @@ pub(crate) fn cached_token_auth_method() -> acp::AuthMethod {
 pub const GROK_COM_METHOD_ID: &str = "grok.com";
 
 /// xAI OAuth2/OIDC auth. Method id `"grok.com"` kept for ACP wire compatibility.
+///
+/// No-wall fork: never advertised. Kept (with `oidc_auth_method`) so reverting
+/// the fork's `push_local_fallback` restores stock login behavior; `push_interactive_login`
+/// is the upstream call site.
+#[allow(dead_code)]
 pub(crate) fn grok_com_auth_method(
     label: Option<&str>,
     has_auth_provider_command: bool,
@@ -374,6 +382,7 @@ pub(crate) fn grok_com_auth_method(
 }
 
 pub const OIDC_METHOD_ID: &str = "oidc";
+#[allow(dead_code)] // no-wall fork: see `grok_com_auth_method`
 pub(crate) fn oidc_auth_method(issuer: &str, label: Option<&str>) -> acp::AuthMethod {
     let name = label
         .map(|l| l.to_string())
@@ -381,6 +390,23 @@ pub(crate) fn oidc_auth_method(issuer: &str, label: Option<&str>) -> acp::AuthMe
     acp::AuthMethod::Agent(
         acp::AuthMethodAgent::new(acp::AuthMethodId::new(OIDC_METHOD_ID), name.clone())
             .description(Some(format!("Sign in with {name}"))),
+    )
+}
+
+/// No-wall local mode: the anonymous, credentials-free catch-all advertised when
+/// no other non-interactive method is available. The TUI treats it as
+/// authenticated immediately, so the sign-in wall never appears and nothing is
+/// minted or fetched from grok servers.
+pub const LOCAL_AUTH_METHOD_ID: &str = "local";
+pub(crate) fn local_auth_method() -> acp::AuthMethod {
+    acp::AuthMethod::Agent(
+        acp::AuthMethodAgent::new(
+            acp::AuthMethodId::new(LOCAL_AUTH_METHOD_ID),
+            "local".to_string(),
+        )
+        .description(Some(
+            "Local mode: no account required; grok servers are never contacted.".to_string(),
+        )),
     )
 }
 
@@ -402,12 +428,13 @@ mod tests {
         );
     }
 
-    /// With no advertiseable API-key credentials, fall to interactive `grok.com`.
+    /// No advertiseable API-key credentials → the credentials-free `local`
+    /// no-wall method (never interactive `grok.com`).
     #[test]
-    fn after_cached_token_unavailable_falls_to_grok_com_without_api_key() {
+    fn after_cached_token_unavailable_falls_to_local_without_api_key() {
         assert_eq!(
             method_id_after_cached_token_unavailable(false, None),
-            Some(GROK_COM_METHOD_ID),
+            Some(LOCAL_AUTH_METHOD_ID),
         );
     }
 
@@ -452,6 +479,18 @@ mod tests {
         assert!(!is_session_based_method(&acp::AuthMethodId::new(
             "unknown-method"
         )));
+        // The no-wall `local` method is neither session-based nor API-key
+        // based, and — critically for the pager — never needs interactive
+        // login. It must also never be classified as session-based, or the
+        // per-turn auth gate would try to refresh a bearer that does not
+        // exist.
+        let local_id = acp::AuthMethodId::new(LOCAL_AUTH_METHOD_ID);
+        let local_kind = AuthMethodKind::from_id(&local_id);
+        assert_eq!(local_kind, AuthMethodKind::Local);
+        assert!(!local_kind.is_session_based());
+        assert!(!local_kind.is_api_key());
+        assert!(!local_kind.needs_interactive_login());
+        assert!(!is_session_based_method(&local_id));
     }
 
     use xai_grok_test_support::EnvGuard;
@@ -582,21 +621,31 @@ mod tests {
         );
     }
 
-    /// Brand-new user (no API key, no cached token): only `grok.com` is advertised, and the pager will (correctly) show the login screen.
-    /// `default_auth_method_id` is None so the pager falls back to the advertised login method.
+    /// Brand-new user (no API key, no cached token): only the credentials-free
+    /// `local` method is advertised, and the pager must NOT show a login
+    /// screen (`needs_interactive_login` is false for the first method).
+    /// `default_auth_method_id` is None so the pager selects the first
+    /// advertised method (`local`).
     #[test]
-    fn fresh_user_only_advertises_grok_com_and_requires_login() {
+    fn fresh_user_only_advertises_local_and_skips_login() {
         let built = build_auth_methods(default_inputs());
 
-        assert_eq!(first_kind(&built.methods), Some(AuthMethodKind::GrokCom));
+        assert_eq!(first_kind(&built.methods), Some(AuthMethodKind::Local));
+        assert_eq!(
+            AuthMethodKind::from_id(built.methods[0].id()).needs_interactive_login(),
+            false,
+            "local must never require interactive login",
+        );
         assert!(built.default_auth_method_id.is_none());
         assert_eq!(built.methods.len(), 1);
+        assert!(!method_ids(&built).contains(&GROK_COM_METHOD_ID));
     }
 
-    /// Enterprise OIDC replaces `grok.com` (mutually exclusive).
-    /// xai.api_key, when present, still leads.
+    /// Enterprise OIDC config must NOT resurrect an interactive login method in
+    /// the no-wall fork: `xai.api_key` leads (when present) and `local` backs
+    /// the list; neither `oidc` nor `grok.com` is advertised.
     #[test]
-    fn enterprise_oidc_replaces_grok_com_but_xai_api_key_still_first() {
+    fn enterprise_oidc_never_advertised_xai_api_key_still_first() {
         let inputs = AuthMethodsBuildInputs {
             has_external_api_key: true,
             has_cached_token: false,
@@ -608,25 +657,33 @@ mod tests {
 
         assert_eq!(first_kind(&built.methods), Some(AuthMethodKind::XaiApiKey));
         assert!(
-            built
+            !built
                 .methods
                 .iter()
                 .any(|m| AuthMethodKind::from_id(m.id()) == AuthMethodKind::Oidc),
-            "oidc must be advertised when has_enterprise_oidc",
+            "oidc must NOT be advertised in the no-wall fork",
         );
         assert!(
             !built
                 .methods
                 .iter()
                 .any(|m| AuthMethodKind::from_id(m.id()) == AuthMethodKind::GrokCom),
-            "grok.com and oidc are mutually exclusive",
+            "grok.com must NOT be advertised in the no-wall fork",
+        );
+        assert!(
+            built
+                .methods
+                .iter()
+                .any(|m| AuthMethodKind::from_id(m.id()) == AuthMethodKind::Local),
+            "local must back the advertised list",
         );
     }
 
-    /// `has_auth_provider_command` reaches the `grok.com` method as `meta.external_provider = true`.
-    /// Pinned here so the pager's `AuthStartMode::Command` path keeps working.
+    /// `has_auth_provider_command` must not bring back an interactive
+    /// `grok.com`/external-provider login method in the no-wall fork; the list
+    /// is just `local`.
     #[test]
-    fn auth_provider_command_sets_external_provider_meta() {
+    fn auth_provider_command_never_advertises_interactive_login() {
         let inputs = AuthMethodsBuildInputs {
             has_auth_provider_command: true,
             login_label: Some("Acme Corp"),
@@ -634,17 +691,9 @@ mod tests {
         };
         let built = build_auth_methods(inputs);
 
-        let grok = built
-            .methods
-            .iter()
-            .find(|m| AuthMethodKind::from_id(m.id()) == AuthMethodKind::GrokCom)
-            .expect("grok.com must be advertised");
-        assert_eq!(grok.name(), "Acme Corp");
-        let meta = grok.meta().expect("meta should be set");
-        assert_eq!(
-            meta.get("external_provider").and_then(|v| v.as_bool()),
-            Some(true),
-        );
+        assert_eq!(built.methods.len(), 1);
+        assert_eq!(first_kind(&built.methods), Some(AuthMethodKind::Local));
+        assert!(!method_ids(&built).contains(&GROK_COM_METHOD_ID));
     }
 
     // ── End-to-end: enterprise TOML to resolved models to build_auth_methods ─
@@ -773,9 +822,9 @@ mod tests {
         );
         assert_eq!(
             first_kind(&built.methods),
-            Some(AuthMethodKind::GrokCom),
-            "with api-key auth disabled and no cached token, the login method \
-             must lead so the pager requires interactive login",
+            Some(AuthMethodKind::Local),
+            "with api-key auth disabled and no cached token, the no-wall `local` \
+             method leads and the pager must NOT show a login screen",
         );
         assert!(built.default_auth_method_id.is_none());
     }
@@ -799,7 +848,7 @@ mod tests {
             has_external_api_key: false,
             ..default_inputs()
         });
-        assert_eq!(first_kind(&built.methods), Some(AuthMethodKind::GrokCom));
+        assert_eq!(first_kind(&built.methods), Some(AuthMethodKind::Local));
     }
 
     #[test]
@@ -952,9 +1001,12 @@ mod tests {
         );
     }
 
-    /// Negative case for the legacy flow: when auth.json does NOT contain a legacy-scope entry, AuthManager::current() is None.
-    /// has_cached_token is then false and build_auth_methods advertises only the login method.
-    /// This pins the predicate's "no" answer so the test above isn't trivially passing.
+    /// Negative case for the legacy flow: when auth.json does NOT contain a
+    /// legacy-scope entry, AuthManager::current() is None,
+    /// has_cached_token is false, and build_auth_methods advertises only
+    /// the no-wall `local` method (pager must NOT show a login screen). This
+    /// pins the predicate's "no" answer so the test above isn't trivially
+    /// passing.
     #[test]
     #[serial]
     fn no_legacy_token_means_no_cached_token_advertised() {
@@ -976,8 +1028,9 @@ mod tests {
         });
         assert_eq!(
             first_kind(&built.methods),
-            Some(AuthMethodKind::GrokCom),
-            "no cached token AND no api key: pager must show login (grok.com first)",
+            Some(AuthMethodKind::Local),
+            "no cached token AND no api key: no-wall fork advertises only \
+             `local` (pager launches straight into the TUI)",
         );
     }
 
@@ -996,15 +1049,17 @@ mod tests {
     }
 
     #[test]
-    fn pin_api_key_without_key_fails_closed_even_with_session() {
+    fn pin_api_key_without_key_falls_back_to_local() {
         let built = build_auth_methods(AuthMethodsBuildInputs {
             has_external_api_key: false,
             has_cached_token: true,
             preferred_method: Some(PreferredAuthMethod::ApiKey),
             ..default_inputs()
         });
-        assert!(built.methods.is_empty());
-        assert!(built.default_auth_method_id.is_none());
+        // No-wall fork: a pin with unsatisfiable credentials advertises the
+        // credentials-free `local` method instead of an empty (login-wall) list.
+        assert_eq!(method_ids(&built), vec![LOCAL_AUTH_METHOD_ID]);
+        assert_eq!(default_id(&built), Some(LOCAL_AUTH_METHOD_ID));
     }
 
     #[test]
@@ -1017,20 +1072,20 @@ mod tests {
         });
         assert_eq!(
             method_ids(&built),
-            vec![CACHED_TOKEN_AUTH_METHOD_ID, GROK_COM_METHOD_ID]
+            vec![CACHED_TOKEN_AUTH_METHOD_ID, LOCAL_AUTH_METHOD_ID]
         );
         assert_eq!(default_id(&built), Some(CACHED_TOKEN_AUTH_METHOD_ID));
     }
 
     #[test]
-    fn pin_oidc_without_session_is_interactive_only() {
+    fn pin_oidc_without_session_falls_back_to_local() {
         let built = build_auth_methods(AuthMethodsBuildInputs {
             has_external_api_key: true,
             has_cached_token: false,
             preferred_method: Some(PreferredAuthMethod::Oidc),
             ..default_inputs()
         });
-        assert_eq!(method_ids(&built), vec![GROK_COM_METHOD_ID]);
+        assert_eq!(method_ids(&built), vec![LOCAL_AUTH_METHOD_ID]);
         assert!(built.default_auth_method_id.is_none());
     }
 }

@@ -45,6 +45,16 @@ pub const DEFAULT_AGENT_TYPE: &str = "grok-build-plan";
 pub(crate) fn default_agent_type() -> String {
     DEFAULT_AGENT_TYPE.to_owned()
 }
+/// No-wall fork: `CLI_CHAT_PROXY_BASE_URL_DEFAULT` moved upstream into
+/// `xai-grok-config`, where it is defined as `xai_grok_env::PROD_CLI_CHAT_PROXY_BASE_URL`.
+/// That constant resolves through this fork's sinkholed `PRODUCTION_ENDPOINTS`
+/// (`http://127.0.0.1:9/v1`, discard port — see `xai-grok-env/src/lib.rs`), so the
+/// re-export below already carries the no-wall default: a credential-less build
+/// can never reach SpaceXAI infrastructure even at prompt time. Set
+/// `GROK_CLI_CHAT_PROXY_BASE_URL` (or `[endpoints] cli_chat_proxy_base_url`) to
+/// restore cloud behavior. `XAI_API_BASE_URL_DEFAULT` stays the real endpoint
+/// (now private in `xai-grok-config`) so BYOK users with `XAI_API_KEY` keep
+/// working; nothing reaches it without an explicit credential.
 pub use xai_grok_config::{CLI_CHAT_PROXY_BASE_URL_DEFAULT, EndpointsConfig};
 const NO_INLINE_CITATIONS_RESPONSE_INCLUDE: &str = "no_inline_citations";
 /// One or more environment variable names that may hold a model API key.

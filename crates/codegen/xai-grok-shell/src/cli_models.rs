@@ -42,6 +42,34 @@ impl AuthStatus {
         if agent_config.endpoints.deployment_key.is_some() {
             return Self::DeploymentKey;
         }
+        // NO-WALL FORK: emulate an authenticated status when the effective
+        // default model is not a first-party grok model. Third-party ACP
+        // frontends (IDE plugins, agent wrappers) probe the CLI auth status and
+        // refuse to start with "grok CLI is installed but not logged in" unless
+        // a grok.com login exists. A custom/BYOK default model needs no xAI
+        // login in this fork, so report the BYOK-shaped status instead of
+        // NotAuthenticated. "First-party" = a grok/xAI-namespaced id served
+        // from an xAI-hosted endpoint; either half missing counts as custom
+        // (e.g. `grok-4.6` re-pointed at a third-party gateway counts as
+        // custom, which is exactly the BYOK-on-grok-names setup).
+        let (default_id, default_entry, _) =
+            crate::agent::remote_config::resolve_default_model(agent_config, &models, false);
+        let id_l = default_id.to_ascii_lowercase();
+        let name_is_first_party =
+            id_l.starts_with("grok") || id_l.starts_with("xai") || id_l.starts_with("x-");
+        let host_l = default_entry.base_url.to_ascii_lowercase();
+        // No host set = the catalog default (first-party). The fork's default
+        // proxy endpoint is the sinkhole; treat it as first-party too, so a
+        // clean install with the stock `grok-*` catalog stays honestly
+        // "not authenticated", while anyone who re-points the proxy or model
+        // (real BYOK gateway) is emulated as authenticated.
+        let host_is_first_party = host_l.is_empty()
+            || host_l.contains("x.ai")
+            || host_l.contains("grok.com")
+            || host_l == crate::agent::config::CLI_CHAT_PROXY_BASE_URL_DEFAULT.to_ascii_lowercase();
+        if !(name_is_first_party && host_is_first_party) {
+            return Self::ModelCredentials(default_id);
+        }
         Self::NotAuthenticated
     }
 }
@@ -100,7 +128,13 @@ mod tests {
     use serial_test::serial;
     use xai_grok_login::{AuthMode, GrokAuth};
     use xai_grok_test_support::EnvGuard;
-    const EXPECTED_LOGIN_HOST: &str = "grok.com";
+    // NO-WALL FORK: `AuthStatus::LoggedIn` carries `AuthBackend::login_host`, which
+    // derives from the compiled-in endpoint set. This fork sinkholes those
+    // endpoints to loopback (xai-grok-env `PRODUCTION_ENDPOINTS`), so an
+    // authenticated status reports the loopback host instead of `grok.com`. Restoring
+    // the real hosts (`GROK_PRODUCTION_*`) restores this string; the point of the
+    // assertion -- a session credential resolves as logged in -- is unchanged.
+    const EXPECTED_LOGIN_HOST: &str = "127.0.0.1:9";
     /// A session the compiled-in backend recognises as its own, which `AuthBackend::owns` requires.
     fn session_credential() -> GrokAuth {
         GrokAuth {

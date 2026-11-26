@@ -16,6 +16,7 @@ commands, searches the web, and manages long-running tasks — interactively,
 headlessly for scripting/CI, or embedded in editors via the Agent Client
 Protocol (ACP).
 
+[No-wall fork](#no-wall-fork) ·
 [Installing the released binary](#installing-the-released-binary) ·
 [Building from source](#building-from-source) ·
 [Documentation](#documentation) ·
@@ -37,6 +38,38 @@ for the version of the code present in this tree.
 </div>
 
 ---
+
+## No-wall fork
+
+This checkout is a **local, no-wall build** of Grok Build. It launches straight
+into the TUI with no account, no sign-in, and no telemetry or background traffic
+to any SpaceXAI/grok.com service. It is otherwise the same agent: same TUI,
+headless mode, ACP, tools, and sessions.
+
+What this fork changes relative to upstream:
+
+- **No login wall.** A built-in `local` auth method (no account required) is
+  always advertised, so the pager starts directly in the TUI. The interactive
+  `grok.com` / OIDC sign-in flows are removed from the pager and hard-refused
+  at the auth boundary.
+- **Endpoints default to a sinkhole.** Every production endpoint (chat-proxy,
+  models, changelog, websocket, telemetry) points at a discard address and the
+  background auto-updater is disabled, so nothing reaches the network by
+  default.
+- **Inference is opt-in.** To actually use a model, you supply your own
+  endpoint and key — either a custom model in `~/.grok/config.toml`
+  (see [Custom Models](crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md))
+  or `XAI_API_KEY` for first-party inference. Outbound requests then go only to
+  the endpoint you configured; grok servers are never contacted.
+
+See [`scripts/BUILD-no-wall.md`](scripts/BUILD-no-wall.md) for build notes and
+the env/config switches that restore real endpoints, and
+[`scripts/smoke_no_wall.sh`](scripts/smoke_no_wall.sh) for a proxy-observer
+smoke test that asserts no unexpected network traffic leaves the binary.
+
+> The following upstream sections describe the **stock** product (released
+> binaries, official install scripts, default endpoints) and are kept for
+> reference; they do not reflect this fork's no-wall behavior.
 
 ## Installing the released binary
 

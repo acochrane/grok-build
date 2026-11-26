@@ -3949,12 +3949,14 @@ async fn cached_token_fallthrough_prefers_api_key_for_deployment_key() {
          through to xai.api_key on a dead cached_token -- not interactive login",
     );
 }
-/// Forced-IdP deployment: even with `XAI_API_KEY` present, the admin kill switch keeps the fallthrough on interactive `grok.com`.
-/// Api-key auth is neither advertised nor an eligible fallthrough.
+/// Forced-IdP deployment: even with `XAI_API_KEY` present, the admin kill
+/// switch keeps the api-key fallthrough off (api-key auth is neither
+/// advertised nor an eligible fallthrough); the no-wall fork lands on the
+/// credentials-free `local` method.
 #[tokio::test(flavor = "current_thread")]
 #[serial_test::serial]
 async fn cached_token_fallthrough_respects_kill_switch() {
-    use crate::agent::auth_method::{GROK_COM_METHOD_ID, XAI_API_KEY_ENV_VAR};
+    use crate::agent::auth_method::{LOCAL_AUTH_METHOD_ID, XAI_API_KEY_ENV_VAR};
     use xai_grok_test_support::EnvGuard;
     let _lockdown = EnvGuard::unset("GROK_DISABLE_API_KEY_AUTH");
     let _key = EnvGuard::set(XAI_API_KEY_ENV_VAR, "test-deployment-key");
@@ -3964,18 +3966,20 @@ async fn cached_token_fallthrough_respects_kill_switch() {
             .cached_token_fallthrough_method_id()
             .as_ref()
             .map(|id| id.0.as_ref()),
-        Some(GROK_COM_METHOD_ID),
-        "disable_api_key_auth must keep the cached_token fallthrough on \
-         interactive grok.com so XAI_API_KEY can't bypass forced IdP login",
+        Some(LOCAL_AUTH_METHOD_ID),
+        "disable_api_key_auth must keep the cached_token fallthrough off \
+         xai.api_key so XAI_API_KEY can't bypass the admin kill switch; the \
+         no-wall fork lands on `local`",
     );
 }
-/// No advertiseable credentials at all (no env key, no kill switch): the user genuinely needs to log in.
-/// The fallthrough is interactive `grok.com`.
+/// No advertiseable credentials at all (no env key, no kill switch): the
+/// no-wall fork falls through to the credentials-free `local` method instead
+/// of the interactive `grok.com` login.
 #[tokio::test(flavor = "current_thread")]
 #[serial_test::serial]
-async fn cached_token_fallthrough_falls_to_grok_com_without_credentials() {
+async fn cached_token_fallthrough_falls_to_local_without_credentials() {
     use crate::agent::auth_method::{
-        GROK_COM_METHOD_ID, LEGACY_XAI_API_KEY_ENV_VAR, XAI_API_KEY_ENV_VAR,
+        LEGACY_XAI_API_KEY_ENV_VAR, LOCAL_AUTH_METHOD_ID, XAI_API_KEY_ENV_VAR,
     };
     use xai_grok_test_support::EnvGuard;
     let _lockdown = EnvGuard::unset("GROK_DISABLE_API_KEY_AUTH");
@@ -3987,8 +3991,8 @@ async fn cached_token_fallthrough_falls_to_grok_com_without_credentials() {
             .cached_token_fallthrough_method_id()
             .as_ref()
             .map(|id| id.0.as_ref()),
-        Some(GROK_COM_METHOD_ID),
-        "no API-key creds and no kill switch -> interactive grok.com login",
+        Some(LOCAL_AUTH_METHOD_ID),
+        "no API-key creds and no kill switch -> no-wall `local` fallthrough",
     );
 }
 /// Verifies the 4-state matrix of `(disable_zdr_incompatible_tools, zdr_video_output_s3)`: | ZDR flag | S3 config | Result | |----------|-----------|---------------------------------------------| | false | None | Enabled, no S3 (normal non-ZDR mode) | | true | None | Disabled (ZDR with no escape hatch) | | false | Some | Enabled, S3 **not** threaded (non-ZDR) | | true | Some | Enabled, S3 threaded (ZDR with upload path) |
