@@ -17,7 +17,7 @@ shell commands, searches the web, and manages long-running tasks — interactive
 headlessly for scripting/CI, or embedded in editors via the Agent Client
 Protocol (ACP). Unlike the original, it phones home to no one.
 
-[The story](#the-story-for-a-seven-year-old) ·
+[Plain English](#plain-english-what-this-fork-changes) ·
 [No-wall fork](#no-wall-fork) ·
 [Installing the released binary](#installing-the-released-binary) ·
 [Building from source](#building-from-source) ·
@@ -41,61 +41,54 @@ for the version of the code present in this tree.
 
 ---
 
-## The story, for a seven-year-old
+## Plain English: what this fork changes
 
-Once upon a time there was a helpful robot called **Grok Build**. It stood at
-the front door and said *"prove you have an account before you come in,"* it
-kept a little notebook of everything you did and mailed it to head office, and
-it had a phone book full of numbers it liked to call. Then **we recruited grok
-into the army of tools that keep your privacy safe** and promoted it to
-**Private Grok Build, First Class** — yes, a private *can* be first class;
-"Private First Class" (PFC) is a real rank. The promotion came with three
-makeovers:
+The stock `grok` is built to do three things behind your back: make you log in,
+send usage data home, and check for updates. This fork is the same program with
+those three habits removed — grok, recruited into the army of tools that keep
+your privacy safe.
 
-### 🚪 The wall — we took the locked door off
+### 🚪 The login wall is gone
 
-The program used to stand at the door and say **"prove you have an account
-before you come in."** It would open a browser and make you log in to grok.com.
+Upstream, `grok` refuses to open until you authenticate: it launches a browser
+and sends you to grok.com (OAuth), or asks for a corporate OIDC sign-in.
 
-We removed that guard. Now there's a built-in way in called `local` that just
-says "you're fine, come on in" — no account, no password, no browser. The
-program opens right up to the screen where you type. If anything still tries to
-drag you to the login page, there's a bouncer that says **no** and turns it
-away.
+Here, a credentials-free auth method called `local` is always present and always
+the default, so the TUI opens straight away — no account, no browser, no token.
+Any attempt to use the `grok.com` or OIDC methods is refused at the auth layer
+rather than opening a browser.
 
-### 🕳️ The sinks — every phone line now goes to a dead phone
+### 🕳️ Every built-in server address points at a dead end
 
-The program had a list of phone numbers to call: "where's the chat server?",
-"where are the models?", "what's the news?", "where do I send usage reports?"
+`grok` ships with a list of backend URLs: chat proxy, model registry, changelog,
+websocket, telemetry. In this fork they are all **sinkholed** — rewritten to
+`127.0.0.1:9`, which is your own machine (the loopback address) at the *discard*
+port. That's the network equivalent of a phone number that never answers: the
+program still places its usual calls, and every one of them dies harmlessly
+inside your own machine. Nothing reaches the internet.
 
-We rewrote the phone book. **Every number now points at a junk number in the
-same building** (address `127.0.0.1`, port 9 — the "discard" port, where calls
-ring forever and nobody answers). So the program still *dials*, but nothing
-ever leaves your computer. It's like pouring water into a funnel that goes
-nowhere: safe, quiet, and the faucet works the same.
+One address stays real: the inference endpoint. Give the program your own API
+key and endpoint (`XAI_API_KEY`, or a custom model in `~/.grok/config.toml`)
+and traffic goes only there — your key, your endpoint, nobody else in the
+middle.
 
-The only number kept real: the one for **your own AI key**. If *you* hand the
-program your own address and key, it will call only that one place, and
-nowhere else.
+### 📵 Telemetry and auto-update are off
 
-### 📵 The telemetry — the reporting notebook got thrown away
+Telemetry — the usage statistics an app reports back to its maker — is aimed at
+the same dead address, so nothing gets sent. The background auto-updater is
+disabled in the code, so the program never even asks whether a newer version
+exists. (`grok update` still works when you run it yourself.)
 
-The program used to keep a notebook of "things the user did" and mail it to the
-company, plus it phoned home asking "is there a new version?" every so often.
+### ✅ How to check this claim
 
-Now the notebook's mailbox is one of the dead phones above, so **nothing gets
-mailed**, and the "is there a new version?" phone is **unplugged completely** —
-it never asks on its own.
+[`scripts/smoke_no_wall.sh`](scripts/smoke_no_wall.sh) starts the binary with a
+fresh empty home directory and zero credentials while a network observer logs
+every connection attempt that isn't loopback. It passes when the TUI opens with
+no login, headless mode fails locally instead of phoning the vendor, and the
+observer records **zero** outbound attempts.
 
-### ✅ How do we know it's true?
-
-There's a little test ([`scripts/smoke_no_wall.sh`](scripts/smoke_no_wall.sh))
-that starts the program with no passwords at all and watches the network with a
-sniffer dog. The dog's report: **the TUI starts with no login, and zero calls
-left the house.** 🐕
-
-The grown-up version of this story is right below, and the full technical
-details are in commit `5f2e03d3`.
+The condensed technical version is the [No-wall fork](#no-wall-fork) section
+below; the full details are in commit `5f2e03d3`.
 
 ## No-wall fork
 
