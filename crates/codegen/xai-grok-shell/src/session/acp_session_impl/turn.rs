@@ -3633,8 +3633,8 @@ impl SessionActor {
                 // Only trigger when the whole reply is a  envelope: the agent may
                 // legitimately mention <arg_key>/ in prose describing tool calls.
                 let trimmed = assistant_text_snapshot.trim();
-                let has_malformed_envelope = trimmed.starts_with("")
-                    && trimmed.ends_with("");
+                let has_malformed_envelope = trimmed.starts_with("<tool_call>")
+                    && trimmed.ends_with("</tool_call>");
                 if has_malformed_envelope
                     && malformed_envelope_resamples < MAX_MALFORMED_ENVELOPE_RESAMPLES
                 {
