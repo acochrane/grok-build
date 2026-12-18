@@ -2718,6 +2718,7 @@ impl SessionActor {
         let mut turn_span_totals = TurnSpanTotals::default();
         let mut structured_output_retries: u32 = 0;
         let mut media_gen_resamples: u32 = 0;
+        let mut malformed_envelope_resamples: u32 = 0;
         let structured_output_validator = json_schema.as_ref().map(|schema| {
             jsonschema::validator_for(schema).map_err(|e| format!("invalid output schema: {e}"))
         });
@@ -3425,6 +3426,9 @@ impl SessionActor {
                 ));
             }
             let mut tool_calls = response.tool_calls().to_vec();
+            // Capture the assistant text before `response.items` is moved into
+            // record_response_items below; the malformed-envelope check needs it.
+            let assistant_text_snapshot = response.assistant_text();
             let over_cap = self.media_gen_over_cap(&tool_calls);
             if xai_grok_tools::media_gen_limits::should_resample_egregious(
                 &over_cap,
@@ -3621,6 +3625,39 @@ impl SessionActor {
                 }
             }
             if tool_calls.is_empty() {
+                // The provider rejected a malformed tool-call envelope (invented name,
+                // empty <arg_key>, missing  wrapper) and leaked it as plain text, so
+                // the turn ends with no tool call and the markup renders as a user
+                // message, killing the work chain. Re-sample with a format-correction
+                // reminder instead of accepting the text as the final answer.
+                // Only trigger when the whole reply is a  envelope: the agent may
+                // legitimately mention <arg_key>/ in prose describing tool calls.
+                let trimmed = assistant_text_snapshot.trim();
+                let has_malformed_envelope = trimmed.starts_with("")
+                    && trimmed.ends_with("");
+                if has_malformed_envelope
+                    && malformed_envelope_resamples < MAX_MALFORMED_ENVELOPE_RESAMPLES
+                {
+                    malformed_envelope_resamples += 1;
+                    tracing::warn!(
+                        session_id = %self.session_info.id,
+                        attempt = malformed_envelope_resamples,
+                        max = MAX_MALFORMED_ENVELOPE_RESAMPLES,
+                        "turn ended with malformed tool-call markup as text — re-sampling with format correction"
+                    );
+                    xai_grok_telemetry::unified_log::warn(
+                        "shell.turn.malformed_envelope_resample",
+                        Some(self.session_info.id.0.as_ref()),
+                        Some(serde_json::json!({
+                            "attempt": malformed_envelope_resamples,
+                            "max_retries": MAX_MALFORMED_ENVELOPE_RESAMPLES,
+                        })),
+                    );
+                    self.push_system_reminder(MALFORMED_ENVELOPE_REMINDER);
+                    self.turn_phases.discard_uncommitted_first_token();
+                    self.turn_phases.discard_uncommitted_first_meaningful();
+                    continue;
+                }
                 if !schema_ok
                     && !turn_refused
                     && !salvage.is_truncated()
@@ -3878,6 +3915,12 @@ impl SessionActor {
 }
 /// Discard an egregious (2x cap) media-gen generation and re-sample this many times; later over-caps in the same turn use first-K.
 const MAX_MEDIA_GEN_OVER_CAP_RESAMPLES: u32 = 1;
+/// Re-sample cap when a turn ends with no tool calls but the assistant text carries
+/// malformed tool-call markup (the provider rejected the envelope and leaked it as text).
+/// Each resample injects a format-correction reminder; once exhausted the turn completes.
+const MAX_MALFORMED_ENVELOPE_RESAMPLES: u32 = 2;
+/// Reminder injected when re-sampling a malformed tool-call envelope.
+const MALFORMED_ENVELOPE_REMINDER: &str = "Your previous reply emitted tool-call markup as plain text instead of a structured tool call, so no tool ran and the task stalled. Re-issue the intended call as a proper tool call using an exact registered tool name. Do not write <arg_key>/<arg_value> envelopes, do not invent or concatenate tool names, and do not wrap the call in custom XML markers.";
 /// Tool kinds whose identical repeats are almost never productive, so they get tighter thresholds than everything else.
 /// A production turn repeated one `ToolKind::Plan` call (`todo_write`) with byte-identical arguments 12 times (224 in the turn).
 /// Names are client-renameable and vary by toolset (`read_file`, `hashline_read`, `Read`; `todo_write`, `todowrite`); the registered kind does not.
