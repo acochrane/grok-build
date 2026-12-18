@@ -1763,6 +1763,50 @@ impl SessionActor {
         } else {
             None
         };
+        // Reinforce the exact tool names after compaction: the model otherwise
+        // hallucinates names ("edit", concatenated slugs) and emits malformed
+        // tool-call envelopes that the server keeps as text, killing the work
+        // chain. Tool specs still ride on every request, but the compacted
+        // history carries no recent tool calls, so this listing is the only
+        // in-conversation anchor for the correct names. Spliced inside the
+        // existing reminder so it rides as one block, matching the plan/goal
+        // sections.
+        let tool_name_section = {
+            let defs = self.prepare_tool_definitions().await;
+            let names: Vec<String> = defs
+                .iter()
+                .map(|td| td.function.name.clone())
+                .collect();
+            if names.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "## Available Tools\nUse exactly these tool names — do not invent or concatenate names:\n{}",
+                    names
+                        .iter()
+                        .map(|n| format!("- `{n}`"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ))
+            }
+        };
+        let system_reminder = match (system_reminder, tool_name_section) {
+            (Some(mut existing), Some(section)) => {
+                let tag = self.reminder_wrapper_tag();
+                if let Some(pos) = existing.rfind(&format!("</{tag}>")) {
+                    existing.insert_str(pos, &format!("\n\n{}\n", section));
+                } else {
+                    existing.push_str("\n\n");
+                    existing.push_str(&section);
+                }
+                Some(existing)
+            }
+            (None, Some(section)) => {
+                let tag = self.reminder_wrapper_tag();
+                Some(format!("<{tag}>\n{section}\n</{tag}>"))
+            }
+            (existing, None) => existing,
+        };
         let system_reminder = match (system_reminder, v2_memory_context) {
             (Some(mut reminder), Some(context)) => {
                 reminder.push_str("\n\n");
