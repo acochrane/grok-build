@@ -3630,11 +3630,14 @@ impl SessionActor {
                 // the turn ends with no tool call and the markup renders as a user
                 // message, killing the work chain. Re-sample with a format-correction
                 // reminder instead of accepting the text as the final answer.
-                // Only trigger when the whole reply is a  envelope: the agent may
-                // legitimately mention <arg_key>/ in prose describing tool calls.
+                // Only trigger when the whole reply is leaked tool-call markup: a GLM
+                // envelope, or Anthropic-style invoke markup written as text instead of
+                // a structured call. Prose may mention these markers, so the reply must
+                // be entirely the markup.
                 let trimmed = assistant_text_snapshot.trim();
-                let has_malformed_envelope = trimmed.starts_with("<tool_call>")
-                    && trimmed.ends_with("</tool_call>");
+                let has_malformed_envelope =
+                    (trimmed.starts_with("<tool_call>") && trimmed.ends_with("</tool_call>"))
+                        || (trimmed.starts_with("<invoke ") && trimmed.ends_with("</invoke>"));
                 if has_malformed_envelope
                     && malformed_envelope_resamples < MAX_MALFORMED_ENVELOPE_RESAMPLES
                 {
@@ -3899,6 +3902,10 @@ impl SessionActor {
                 return Ok(TurnOutcome::MaxTurnsReached { limit });
             }
             tool_turn_count = next_turn;
+            // Real progress: tool calls ran this loop, so give the malformed-envelope
+            // resampler its budget back — leaks long ago in a long prompt must not
+            // spend the budget needed after the latest stall.
+            malformed_envelope_resamples = 0;
             if self.tool_context.task_output_token_budget.is_none()
                 && let Some(trigger_info) = self.check_preflight_overflow().await
             {
@@ -3918,7 +3925,9 @@ const MAX_MEDIA_GEN_OVER_CAP_RESAMPLES: u32 = 1;
 /// Re-sample cap when a turn ends with no tool calls but the assistant text carries
 /// malformed tool-call markup (the provider rejected the envelope and leaked it as text).
 /// Each resample injects a format-correction reminder; once exhausted the turn completes.
-const MAX_MALFORMED_ENVELOPE_RESAMPLES: u32 = 2;
+/// The counter resets whenever the turn loop runs real tool calls in between, so a long
+/// prompt keeps a fresh budget after progress instead of spending it on early leaks.
+const MAX_MALFORMED_ENVELOPE_RESAMPLES: u32 = 3;
 /// Reminder injected when re-sampling a malformed tool-call envelope.
 const MALFORMED_ENVELOPE_REMINDER: &str = "Your previous reply emitted tool-call markup as plain text instead of a structured tool call, so no tool ran and the task stalled. Re-issue the intended call as a proper tool call using an exact registered tool name. Do not write <arg_key>/<arg_value> envelopes, do not invent or concatenate tool names, and do not wrap the call in custom XML markers.";
 /// Tool kinds whose identical repeats are almost never productive, so they get tighter thresholds than everything else.
