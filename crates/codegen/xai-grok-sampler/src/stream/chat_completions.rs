@@ -230,7 +230,7 @@ pub fn stream_chat_completions<'a>(
         }
 
         // ── Build the final response ─────────────────────────────────
-        let tool_calls: Vec<ToolCall> = tool_call_acc
+        let mut tool_calls: Vec<ToolCall> = tool_call_acc
             .into_values()
             .map(|(id, name, arguments)| ToolCall {
                 id: std::sync::Arc::<str>::from(id),
@@ -238,6 +238,21 @@ pub fn stream_chat_completions<'a>(
                 arguments: std::sync::Arc::<str>::from(arguments),
             })
             .collect();
+
+        // DeepSeek-V4.1 sometimes emits its tool calls as `<｜DSML｜ calls>`
+        // markup in the message body instead of structured tool_calls. Recover
+        // them so the turn does not end with the markup as its final answer.
+        if let Some((dsml_calls, cleaned)) =
+            crate::stream::dsml::parse_dsml_tool_calls(&content_acc)
+        {
+            tracing::info!(
+                request_id = %request_id,
+                recovered = dsml_calls.len(),
+                "recovered DSML tool calls leaked as assistant text"
+            );
+            tool_calls.extend(dsml_calls);
+            content_acc = cleaned;
+        }
 
         // Tool calls override the stop reason, even an explicit `length`.
         // NOTE: the Messages backend has the opposite precedence: Length wins there

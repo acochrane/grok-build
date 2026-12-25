@@ -6,6 +6,7 @@
 
 pub mod chat_completions;
 pub mod collect;
+pub mod dsml;
 pub mod messages;
 pub mod responses;
 
